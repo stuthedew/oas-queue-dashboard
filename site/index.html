@@ -188,7 +188,8 @@ pre { white-space: pre-wrap; word-break: break-word; font-family: var(--mono); f
 /* Defects by feature */
 table.feat-t td, table.feat-t th { padding: 6px 8px 6px 4px; }
 table.feat-t .feat { max-width: 22ch; overflow-wrap: break-word; }
-table.feat-t .fbar { min-width: 120px; white-space: nowrap; }
+table.feat-t .fbar { min-width: 120px; white-space: nowrap; text-align: right; }
+table.feat-t .fbar b.num { display: inline-block; min-width: 2.6em; text-align: right; }
 table.feat-t .fb { display: inline-block; vertical-align: middle; width: calc(100% - 3.2em); min-width: 60px; height: 10px; border-radius: 5px; background: var(--paper); overflow: hidden; margin-right: 6px; }
 table.feat-t .fb i { display: block; height: 100%; background: var(--new); border-radius: 5px; }
 table.feat-t .share { color: var(--muted); text-align: right; }
@@ -1202,13 +1203,19 @@ textarea.copybox { width: 100%; min-height: 150px; font-family: var(--mono); fon
   }
 
   // Defects added in the range, by their `feature:`: how many of each row's
-  // defects are open now, the running share of the range's defects down the
-  // list in its current order, then the same counts split into 7-day columns
-  // ending on the range's last day, so a feature that keeps producing defects
-  // shows as a row that stays dark. Every column sorts, over all features
-  // rather than only the rows on show, and the table opens with the most open
-  // defects at the top. Ties go to the feature with more defects.
+  // defects are open now, each row's share of the range's defects, then the
+  // same counts split into 7-day columns ending on the range's last day, so a
+  // feature that keeps producing defects shows as a row that stays dark. Every
+  // column sorts, over all features rather than only the rows on show, and
+  // the table opens with the most open defects at the top. Ties go to the
+  // feature with more defects, and "no feature set" is always last.
   const FEATURE_ROWS = 10;
+  // A whole percent, with "<1%" for a part too small to round to 1, so a row
+  // that has defects never reads as 0%.
+  const percent = (part, whole) => {
+    const p = (100 * part) / whole;
+    return part && p < 0.5 ? '<1%' : `${Math.round(p)}%`;
+  };
   // Week columns sort as wk0 (the latest week), wk1 and so on, newest first.
   const FEAT_SORT_DEFAULT_DIR = { name: 'asc', count: 'desc', open: 'desc', share: 'desc' };
   function renderFeatures(defects, b) {
@@ -1237,17 +1244,27 @@ textarea.copybox { width: 100%; min-height: 150px; font-family: var(--mono); fon
     const key = state.featSortKey;
     const wkAge = weekAge(key);
     const mul = state.featSortDir === 'desc' ? -1 : 1;
-    // "no feature set" goes last in a name sort, whichever way it runs.
-    const byName = (a, z) => (!a.key) - (!z.key) || a.key.localeCompare(z.key);
+    // "no feature set" is not a feature, so it goes last in every sort, as a
+    // Pareto chart keeps its "Other" bar last (JMP and Minitab both do).
+    const byName = (a, z) => a.key.localeCompare(z.key);
     const pareto = (a, z) => z.count - a.count || byName(a, z);
     const val = wkAge >= 0 ? (r) => r.week[weeks - 1 - wkAge]
       : { count: (r) => r.count, share: (r) => r.count, open: (r) => r.open }[key];
-    all.sort((a, z) => (key === 'name'
-      ? (!a.key) - (!z.key) || mul * a.key.localeCompare(z.key)
+    all.sort((a, z) => (!a.key) - (!z.key) || (key === 'name'
+      ? mul * byName(a, z)
       : mul * (val(a) - val(z))) || pareto(a, z));
-    const topShare = all.map((r) => r.count).sort((a, z) => z - a).slice(0, FEATURE_ROWS).reduce((s, v) => s + v, 0);
+    const features = all.filter((r) => r.key);
+    const unset = all.find((r) => !r.key);
+    const top = features.map((r) => r.count).sort((a, z) => z - a).slice(0, FEATURE_ROWS);
+    const topShare = top.reduce((s, v) => s + v, 0);
+    const where = unset
+      ? `${n(total - unset.count)} in ${n(features.length)} features and ${n(unset.count)} with no feature set`
+      : `in ${n(features.length)} features`;
+    const topLine = features.length > top.length
+      ? ` The ${n(top.length)} features with the most defects hold ${percent(topShare, total)} of them.`
+      : '';
     $('feat-sub').textContent = total
-      ? `${n(total)} defects added in the range across ${n(all.length)} features, ${n(totalOpen)} of them open now; the ${n(Math.min(FEATURE_ROWS, all.length))} with the most defects carry ${Math.round((100 * topShare) / total)}%. Running % adds up each row's share of the range's defects down the list, in the order it is sorted.`
+      ? `${n(total)} defects were added in the range, ${where}. Of these, ${n(totalOpen)} ${totalOpen === 1 ? 'is' : 'are'} open now.${topLine} Share is each row's part of all the defects added in the range. Each date column counts the defects added in the 7 days that start on that date.`
       : 'No defects added in the range.';
     const host = $('features');
     const more = $('feat-more');
@@ -1259,15 +1276,15 @@ textarea.copybox { width: 100%; min-height: 150px; font-family: var(--mono); fon
     const maxCell = Math.max(1, ...all.flatMap((r) => r.week));
     const weekStart = (k) => Math.max(b.start, b.end - 7 * (weeks - k) + 1);
     const ageOf = (k) => weeks - 1 - k; // 0 is the latest week
-    const th = (sortKey, label, cls, title) => {
+    // Each column's meaning is in the line above the table, not in a hover
+    // tooltip: a tooltip is out of reach on a phone and covers the next column.
+    const th = (sortKey, label, cls) => {
       const sorted = key === sortKey ? (state.featSortDir === 'desc' ? 'descending' : 'ascending') : 'none';
-      return `<th class="${cls}" data-sort="${sortKey}" tabindex="0" aria-sort="${sorted}"${title ? ` title="${esc(title)}"` : ''}><span class="label">${label}</span><span class="arrow" aria-hidden="true"></span></th>`;
+      return `<th class="${cls}" data-sort="${sortKey}" tabindex="0" aria-sort="${sorted}"><span class="label">${label}</span><span class="arrow" aria-hidden="true"></span></th>`;
     };
-    const head = `<tr>${th('name', 'Feature', '')}${th('count', 'Defects', '')}${th('open', 'Open now', 'num', "How many of this row's defects are open now")}${th('share', 'Running %', 'num', "This row's defects plus every row above it, as a share of all defects added in the range. It follows the sort order; sorting on it sorts by Defects.")}${[...Array(weeks).keys()]
-      .map((k) => th('wk' + ageOf(k), esc(dayLabel(weekStart(k))), `wk age${ageOf(k)}`, `Defects added in the 7 days from ${dayLabel(weekStart(k))}`)).join('')}</tr>`;
-    let acc = 0;
+    const head = `<tr>${th('name', 'Feature', '')}${th('count', 'Defects', 'num')}${th('open', 'Open now', 'num')}${th('share', 'Share', 'num')}${[...Array(weeks).keys()]
+      .map((k) => th('wk' + ageOf(k), esc(dayLabel(weekStart(k))), `wk age${ageOf(k)}`)).join('')}</tr>`;
     const body = rows.map((r) => {
-      acc += r.count;
       const cells = r.week.map((v, k) => {
         const a = v ? 0.12 + 0.88 * Math.pow(v / maxCell, 0.6) : 0;
         return `<td class="wk heat age${ageOf(k)}${a > 0.55 ? ' dark' : ''}" style="--a:${a.toFixed(2)}">${v ? n(v) : ''}</td>`;
@@ -1276,7 +1293,7 @@ textarea.copybox { width: 100%; min-height: 150px; font-family: var(--mono); fon
       return `<tr><td class="feat">${name}</td>
         <td class="fbar"><span class="fb"><i style="width:${((100 * r.count) / maxCount).toFixed(1)}%"></i></span><b class="num">${n(r.count)}</b></td>
         <td class="num open-n${r.open ? '' : ' none'}">${n(r.open)}</td>
-        <td class="num share">${Math.round((100 * acc) / total)}%</td>${cells}</tr>`;
+        <td class="num share">${percent(r.count, total)}</td>${cells}</tr>`;
     }).join('');
     host.innerHTML = `<table class="t feat-t"><thead>${head}</thead><tbody>${body}</tbody></table>`;
   }
